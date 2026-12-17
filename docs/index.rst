@@ -132,7 +132,14 @@ TESTR_PACKAGE          Package name
 TESTR_PACKAGES_REPO    URL root for cloning package repo
 TESTR_FILE             Script file name
 TESTR_OUT_DIR          Testing output directory for this package
+TESTR_SKIP_TESTS       Pytest node ID patterns to skip, one per line (only
+                       set if there are test-level exclusions; see
+                       `Selecting and skipping tests`_)
 =====================  =====================================================
+
+One more variable is read rather than set by ``testr``: if ``TESTR_PYTEST_ARGS`` is set
+in the environment of ``run_testr`` (or of any ``<package>.test()`` call), its
+whitespace-separated contents are appended to the arguments of every pytest run.
 
 Filename conventions
 """"""""""""""""""""
@@ -140,7 +147,7 @@ Filename conventions
 There are no *required* conventions beyond the previously mentioned rules, but
 following some simple conventions will make life easier and more organized.  This
 is especially true because of the way that tests are selected based on the
-file name and the ``--include`` and ``--exclude`` arguments of ``run_testr``.
+file name (see `Selecting and skipping tests`_).
 The table below shows keywords that are included in the file name, separated
 by underscores.
 
@@ -164,24 +171,29 @@ The ``run_testr`` command has the following options::
   $ run_testr --help
   usage: run_testr [-h] [--test-spec TEST_SPEC] [--root ROOT]
                    [--outputs-dir OUTPUTS_DIR] [--include INCLUDES]
-                   [--exclude EXCLUDES] [--collect-only]
-                   [--packages-repo PACKAGES_REPO] [--overwrite]
+                   [--exclude EXCLUDES] [--collect-only] [--coverage]
+                   [--coverage-config COVERAGE_CONFIG]
+                   [--packages-repo PACKAGES_REPO] [--version]
 
-  optional arguments:
+  options:
     -h, --help            show this help message and exit
     --test-spec TEST_SPEC
                           Test include/exclude specification (default=None)
     --root ROOT           Directory containing standard testr configuration
     --outputs-dir OUTPUTS_DIR
-                          Directory containing all output package test
+                          Root directory containing all output package test
                           runs. Absolute, or relative to CWD
     --include INCLUDES    Include tests that match glob pattern
-    --exclude EXCLUDES    Exclude tests that match glob pattern
+    --exclude EXCLUDES    Exclude tests that match glob pattern. A pattern
+                          containing '::' is a pytest node ID pattern: matching
+                          tests are reported as skipped
     --collect-only        Collect tests but do not run
+    --coverage            Measure testing coverage
+    --coverage-config COVERAGE_CONFIG
+                          Coverage init file
     --packages-repo PACKAGES_REPO
                           Base URL for package git repos
-    --overwrite           Overwrite existing outputs directory instead of
-                          deleting
+    --version             show program's version number and exit
 
 
 For the example directory structure, doing ``run_testr`` (with no custom options) would
@@ -239,29 +251,6 @@ the current directory or any sub-directories therein.  ::
         other_package/
           big_data.dat        # More data
 
-Selecting tests
-^^^^^^^^^^^^^^^
-
-The ``--include`` and ``--exclude`` options can be used to select specific tests and
-post-process scripts.  The default is to include all files.
-
-The values for both options are a comma-separated list of shell file "glob" patterns
-that are used to match files.  The selection filtering first finds all files that
-match the ``--include`` argument (which defaults to ``*``), and then removes any
-files that match the ``--exclude`` argument (which defaults to ``None``).
-
-The glob patterns are compared to the full filename that includes the package name
-and test name, for instance ``py_package/test_regress.sh``.
-
-For practical convenience, any specified values (e.g. ``py_package``) automatically
-have a ``*`` appended.  Some examples::
-
-  $ run_testr --include=py_package  # py_package (but also py_package_2)
-  $ run_testr --include=py_package/  # py_package only
-  $ run_testr --exclude=py_package/  # exclude py_package but run all others
-  $ run_testr --exclude='*_long'    # exclude long tests
-  $ run_testr --exclude='*_long,*_unit' # exclude long and unit tests
-
 Comparing regression outputs
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
@@ -281,27 +270,112 @@ tests.  See the `post_regress.py`_ example for more discussion on that.
 One option from here is to copy the regress outputs into a git-versioned repo
 in a new branch and then use GitHub to do comparisons.
 
+Selecting and skipping tests
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+There are two levels at which tests can be selected:
+
+- **testr scripts**: the ``test_*`` and ``post_*`` files in ``packages/<package>/``,
+  identified as ``<package>/<script>``, e.g. ``chandra_aca/test_unit.py``.
+- **pytest tests**: the individual tests run by a script that calls ``testr.testr()`` (or
+  ``<package>.test()``), identified by their pytest node ID, e.g.
+  ``chandra_aca/tests/test_aca_image.py::test_get_short_range_aca_images``. This is the ID
+  pytest prints in the test log.
+
+The mechanisms available, and the level each one works at:
+
+======================  ====================  =============  ==========================
+Mechanism               Where                 Level          Conditional
+======================  ====================  =============  ==========================
+``--include``           command line          script         no
+``--exclude``           command line          script/pytest  no
+Test specification      ``--test-spec`` file  script/pytest  no
+``skip.yml``            package directory     script         yes, on a ``test_helper``
+                                                             function
+Arguments to ``testr``  the script itself     pytest         hard-coded (e.g. ``-k``)
+``TESTR_PYTEST_ARGS``   environment           pytest         no (any pytest arguments)
+pytest markers          package source        pytest         yes (e.g. ``skipif``)
+======================  ====================  =============  ==========================
+
+Scripts that are not selected are reported with status ``----`` (``skipped`` in
+``all_tests.json``). Excluded pytest tests are run as skipped, with the reason ``excluded
+by testr test spec``, so they still appear in the test log and in ``all_tests.json``.
+
+Including and excluding scripts
+"""""""""""""""""""""""""""""""
+
+The ``--include`` and ``--exclude`` options select test and post-process scripts. Each
+option takes one shell "glob" pattern and can be repeated. A script runs if it matches at
+least one include pattern (default ``*``) and no exclude pattern.
+
+The patterns are compared to ``<package>/<script>``, for instance
+``py_package/test_regress.sh``. For practical convenience every pattern automatically has a
+``*`` appended. Some examples::
+
+  $ run_testr --include=py_package  # py_package (but also py_package_2)
+  $ run_testr --include=py_package/  # py_package only
+  $ run_testr --exclude=py_package/  # exclude py_package but run all others
+  $ run_testr --exclude='*_long'    # exclude long tests
+  $ run_testr --exclude='*_long' --exclude='*_unit' # exclude long and unit tests
+
+Note that comma-separated lists of patterns are *not* supported.
+
+Excluding pytest tests
+""""""""""""""""""""""
+
+An exclude pattern that contains ``::`` is a pytest node ID pattern instead of a script
+pattern. It does not change which scripts run. It is passed to every pytest run in the
+session, and the matching tests are marked as skipped::
+
+  $ run_testr --exclude='chandra_aca/tests/test_aca_image.py::test_get_short_range_aca_images'
+
+A pattern selects a test if it is equal to, or matches as a shell glob, the test's node ID or
+the ID of any node containing it. So a pattern naming a test function also skips all of its
+parametrizations, and a pattern naming a class skips all of its methods. Some examples:
+
+=====================================================  ====================================
+Pattern                                                Skips
+=====================================================  ====================================
+``pkg/tests/test_mod.py::test_func``                   ``test_func`` and ``test_func[...]``
+``pkg/tests/test_mod.py::test_func[2]``                one parametrization of ``test_func``
+``pkg/tests/test_mod.py::TestClass``                   every method of ``TestClass``
+``pkg/tests/test_mod.py::*``                           every test in ``test_mod.py``
+``pkg/tests/test_mod.py::test_asvt_*``                 tests whose name starts ``test_asvt_``
+=====================================================  ====================================
+
+Pytest node IDs can only be excluded: an include pattern containing ``::`` is an error.
+
+This applies only to scripts that run pytest through ``testr.testr()`` or
+``<package>.test()``. Scripts that call ``pytest`` directly (e.g. the
+``test_unit_git.sh`` recipe) are not affected. The patterns are given to the pytest plugin
+``testr.pytest_plugin`` through the ``TESTR_SKIP_TESTS`` environment variable. The plugin
+can also be used directly::
+
+  $ pytest -p testr.pytest_plugin --testr-skip='pkg/tests/test_mod.py::test_func'
+
 Test specification files
-^^^^^^^^^^^^^^^^^^^^^^^^
+""""""""""""""""""""""""
 
 One might like to maintain a set of unit and regression tests in a single
 testing repository but to run somewhat different combinations of those tests in
 different circumstances.  For instance one testing environment might not have
-the necessary resources to run all tests.  The tests themselves might manage
+the necessary resources to run all tests, or some tests might be failing for a known
+reason that will take a while to fix. The tests themselves might manage
 this (i.e. pytest "skip") but it may be simpler and more explicit to
 manage these lists of tests directly.
 
 The ``--test-spec`` command line option provides a way to do this.  If you provide
 an option like ``--test-spec=HEAD`` then the following happens:
 
-- A file in the current directory named ``HEAD`` is opened and read:
+- A file named ``HEAD`` is opened and read. It is looked up in the current directory
+  and then in the ``--root`` directory. Each line is:
 
-  - It must contain a list of include / exclude specifications like those for
-    the ``-include`` and ``-exclude`` options.
-  - The exclude specifications are preceded by a minus sign (``-``).
-  - Blank lines or those starting with ``#`` are ignored.
+  - an include pattern, like those for the ``--include`` option, or
+  - an exclude pattern if it starts with a minus sign (``-``), like those for the
+    ``--exclude`` option. This includes pytest node ID patterns.
+  - Blank lines are ignored, and text from ``#`` to the end of a line is a comment.
 
-- The test specification file include and exclude files are appended to any
+- The test specification file include and exclude patterns are added to any
   provided on the command line.
 
 - The regression outputs are put into a sub-directory ``HEAD`` within the
@@ -315,7 +389,27 @@ Example test specification file::
 
   # Excludes
   -*_long*
+  -chandra_aca/tests/test_aca_image.py::test_get_short_range_aca_images  # MAUDE data gap
 
+Conditional skips: ``skip.yml``
+"""""""""""""""""""""""""""""""
+
+A package directory can contain a ``skip.yml`` file that skips some of its scripts
+depending on a condition, for instance whether the tests run on the HEAD network. Each key
+is a glob pattern matched against the script file name (without the package name), and the
+value says when to skip it::
+
+  '*.sh':
+    check_func: is_windows
+    reason: regression test requires shell
+  test_make_archive_long.sh:
+    check_func: not on_head_network  # negate with "not" or "NOT"
+    check_args: []                   # optional arguments to check_func
+    reason: Must be on HEAD network to run
+
+``check_func`` is the name of a function in ``testr.test_helper``. If it returns
+``True`` (or ``False`` when negated) the script is skipped and the reason is logged.
+``skip.yml`` works at the script level only.
 
 File recipes
 ^^^^^^^^^^^^

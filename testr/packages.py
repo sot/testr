@@ -59,7 +59,9 @@ def get_option_parser():
                         action='append',
                         default=[],
                         dest='excludes',
-                        help=("Exclude tests that match glob pattern"),
+                        help=("Exclude tests that match glob pattern. A pattern containing"
+                              " '::' is a pytest node ID pattern: matching tests are"
+                              " reported as skipped"),
                         )
     parser.add_argument("--collect-only",
                         action="store_true",
@@ -158,6 +160,53 @@ def include_test_file(package, test_file):
     exclude = any(fnmatch(path, x.strip() + '*') for x in opt.excludes)
 
     return include and not exclude
+
+
+def is_pytest_pattern(pattern):
+    """Return True if ``pattern`` selects pytest tests (node IDs) rather than testr scripts."""
+    return '::' in pattern
+
+
+def add_exclude(opt, pattern):
+    """
+    Add an exclusion ``pattern`` to ``opt``.
+
+    Pytest node ID patterns (containing ``::``) go to ``opt.skip_tests``, all others to
+    ``opt.excludes``.
+    """
+    pattern = pattern.strip()
+    if is_pytest_pattern(pattern):
+        opt.skip_tests.append(pattern)
+    else:
+        opt.excludes.append(pattern)
+
+
+def read_test_spec(path):
+    """
+    Read a test specification file.
+
+    Each non-blank line is an include pattern, or an exclude pattern if it starts with
+    ``-``. Text from ``#`` to the end of a line is a comment.
+
+    :param path: path to the test specification file
+    :returns: tuple of (includes, excludes) lists of patterns
+    """
+    includes = []
+    excludes = []
+    with open(path, 'r') as fh:
+        for line in fh:
+            spec = line.split('#', 1)[0].strip()
+            if not spec:
+                continue
+            if spec.startswith('-'):
+                excludes.append(spec[1:].strip())
+            elif is_pytest_pattern(spec):
+                raise ValueError(
+                    f'{path}: pytest node IDs can only be excluded (prefix with "-"): {spec}'
+                )
+            else:
+                includes.append(spec)
+    return includes, excludes
 
 
 def collect_tests():
@@ -304,6 +353,8 @@ def run_tests(package, tests):
             # Make the test keys available in the environment
             env = {'TESTR_{}'.format(str(key).upper()): str(val)
                    for key, val in test.items()}
+            if opt.skip_tests:
+                env['TESTR_SKIP_TESTS'] = '\n'.join(opt.skip_tests)
 
             interpreter = test['interpreter']
 
@@ -724,6 +775,16 @@ def process_opt():
     parser = get_option_parser()
     opt = parser.parse_args()
 
+    # Exclude patterns are either testr script patterns or pytest node ID patterns
+    cli_excludes = opt.excludes
+    opt.excludes = []
+    opt.skip_tests = []
+    for pattern in cli_excludes:
+        add_exclude(opt, pattern)
+    for pattern in opt.includes:
+        if is_pytest_pattern(pattern):
+            parser.error(f'pytest node IDs can only be excluded: --include {pattern}')
+
     # Set up directories
     opt.root = Path(opt.root).absolute()
     opt.outputs_dir = Path(opt.outputs_dir)
@@ -753,16 +814,13 @@ def process_opt():
         # and reads additional test file include/excludes.
         opt.regress_dir = opt.regress_dir / opt.test_spec.name
 
-        with open('{}'.format(opt.test_spec), 'r') as fh:
-            specs = (line.strip() for line in fh)
-            specs = [spec for spec in specs if spec and not spec.startswith('#')]
-
-        for spec in specs:
-            if spec:
-                if spec.startswith('-'):
-                    opt.excludes.append(spec[1:])
-                else:
-                    opt.includes.append(spec)
+        try:
+            includes, excludes = read_test_spec(opt.test_spec)
+        except ValueError as err:
+            parser.error(str(err))
+        opt.includes.extend(includes)
+        for pattern in excludes:
+            add_exclude(opt, pattern)
 
     # If opt.includes is not explicitly initialized after processing test_spec (which is
     # optional) then use ['*'] to include all tests
@@ -801,6 +859,9 @@ def main():
     # TODO: back-version existing test.log file to test.log.N where N is the first
     # available number.
     logger = get_logger(name='run_tests', filename=(test_dir / 'test.log'))
+
+    if opt.skip_tests:
+        box_output(['Skipping pytest tests matching:'] + opt.skip_tests)
 
     tests = collect_tests()  # dict of (list of tests) keyed by package
 

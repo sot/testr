@@ -126,6 +126,15 @@ def test(*args, **kwargs):
     if 'TESTR_PYTEST_ARGS' in os.environ:
         args = args + tuple(os.environ['TESTR_PYTEST_ARGS'].split())
 
+    # Test-level exclusions from run_testr, one node ID pattern per line.
+    skip_patterns = [
+        line.strip() for line in os.environ.get('TESTR_SKIP_TESTS', '').splitlines()
+        if line.strip()
+    ]
+    if skip_patterns:
+        args += ('-p', 'testr.pytest_plugin')
+        args += tuple(f'--testr-skip={pattern}' for pattern in skip_patterns)
+
     arg_names = [a.split('=')[0] for a in args]
     if kwargs.pop('verbose', False) and '-v' not in args and '-q' not in arg_names:
         args = args + ('-v',)
