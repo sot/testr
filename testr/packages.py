@@ -444,7 +444,7 @@ def _parse_xml_testcase(node):
 
 
 def _parse_xml(filename):
-    dom = minidom.parse(filename)
+    dom = minidom.parse(str(filename))
     test_suites = [_parse_xml_testsuite(s) for s in
                    dom.getElementsByTagName('testsuite')]
     return test_suites
@@ -503,7 +503,8 @@ def write_log(tests, include_stdout=False):
                 with open(log_file) as f:
                     stdout = f.read()
 
-            xml_file = _rel_path_if_descendant((test['out_dir'] / test['file']).with_suffix('.xml'),
+            # The runner writes the JUnit report to <test file>.xml (e.g. test_unit.py.xml)
+            xml_file = _rel_path_if_descendant(test['out_dir'] / f"{test['file']}.xml",
                                                outputs_subdir)
             if xml_file and (outputs_subdir / xml_file).exists():
                 properties = sys_info.copy()
@@ -556,7 +557,9 @@ def write_log(tests, include_stdout=False):
                     }
                 top_testsuite['test_cases'].append(test_case)
 
-        if len(package_test_suites) == 1:
+        if top_testsuite is None:
+            pass  # every script produced a JUnit report
+        elif len(package_test_suites) == 1:
             package_test_suites[0]['test_cases'] += top_testsuite['test_cases']
         else:
             package_test_suites.append(top_testsuite)
